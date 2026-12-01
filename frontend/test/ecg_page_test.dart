@@ -152,6 +152,36 @@ void main() {
     }
   });
 
+  testWidgets('Página de ECG no rompe el layout ancho con un resultado', (
+    tester,
+  ) async {
+    // Regresión: a ≥1000 px el panel de resultados usaba un Row con
+    // CrossAxisAlignment.stretch dentro de un scroll vertical (altura
+    // infinita), lo que lanzaba "BoxConstraints forces an infinite height"
+    // y dejaba la pantalla en blanco solo en pantalla completa.
+    // 1024 px es el caso más ajustado del layout de dos columnas.
+    tester.view.physicalSize = const Size(1024, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CardioEcgPage(
+          tokenProvider: () async => null,
+          resultadoInicial: EcgAnalysis.fromApi(respuestaFake()),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Ritmo Sinusal Normal'), findsWidgets);
+    expect(find.text('TRAZADO DINÁMICO · DERIVACIÓN V1'), findsOneWidget);
+    expect(find.text('DESGLOSE PROBABILÍSTICO POR PATOLOGÍA'), findsOneWidget);
+  });
+
   testWidgets('Página de ECG de cardiología renderiza su vista interna', (
     tester,
   ) async {

@@ -22,11 +22,19 @@ import 'ecg_csv.dart';
 /// recomendaciones). Se muestra como una pestaña dentro de `/app`, solo para un
 /// médico cuya especialidad es Cardiología.
 class CardioEcgPage extends StatefulWidget {
-  const CardioEcgPage({super.key, this.tokenProvider});
+  const CardioEcgPage({
+    super.key,
+    this.tokenProvider,
+    this.resultadoInicial,
+  });
 
   /// Permite inyectar el token en pruebas sin montar Firebase/AuthProvider.
   /// En la app real se obtiene del [AuthProvider] de la sesión.
   final Future<String?> Function()? tokenProvider;
+
+  /// Permite renderizar un dictamen ya calculado (pruebas de layout ancho).
+  @visibleForTesting
+  final EcgAnalysis? resultadoInicial;
 
   @override
   State<CardioEcgPage> createState() => _CardioEcgPageState();
@@ -71,6 +79,7 @@ class _CardioEcgPageState extends State<CardioEcgPage>
   @override
   void initState() {
     super.initState();
+    _resultado = widget.resultadoInicial;
     _anim.addListener(_avanzarTrazado);
     _verificarServidor();
     // El servicio puede tardar en arrancar en frío; no conviene solapar
@@ -752,30 +761,21 @@ class _CardioEcgPageState extends State<CardioEcgPage>
   }
 
   Widget _resultados(EcgAnalysis r) {
-    final esMovil = MediaQuery.of(context).size.width < 1000;
     final tema = _colorTema;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (esMovil)
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _tarjetaCorazon(tema),
-              const SizedBox(height: 16),
-              _tarjetaDiagnostico(r, tema),
-            ],
-          )
-        else
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(width: 280, child: _tarjetaCorazon(tema)),
-              const SizedBox(width: 16),
-              Expanded(child: _tarjetaDiagnostico(r, tema)),
-            ],
+        // Corazón y dictamen se apilan siempre: en la columna derecha del
+        // layout de escritorio (~570 px) no caben lado a lado sin desbordar.
+        Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 280),
+            child: _tarjetaCorazon(tema),
           ),
+        ),
+        const SizedBox(height: 16),
+        _tarjetaDiagnostico(r, tema),
         const SizedBox(height: 16),
         _tarjetaTrazado(),
         const SizedBox(height: 16),
@@ -849,23 +849,32 @@ class _CardioEcgPageState extends State<CardioEcgPage>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Icon(Icons.medical_services_outlined, color: tema, size: 16),
-                  const SizedBox(width: 6),
-                  const Text(
-                    'DIAGNÓSTICO IMPRESO',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 1.1,
-                      color: AppColors.muted,
+              Expanded(
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.medical_services_outlined,
+                      color: tema,
+                      size: 16,
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 6),
+                    const Flexible(
+                      child: Text(
+                        'DIAGNÓSTICO IMPRESO',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.1,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 10,
@@ -908,25 +917,37 @@ class _CardioEcgPageState extends State<CardioEcgPage>
               border: Border.all(color: AppColors.border),
             ),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  children: [
-                    Icon(Icons.favorite_border, color: tema, size: 16),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'Frecuencia sincronizada',
-                      style: TextStyle(fontSize: 12.5, color: AppColors.muted),
-                    ),
-                  ],
+                Expanded(
+                  child: Row(
+                    children: [
+                      Icon(Icons.favorite_border, color: tema, size: 16),
+                      const SizedBox(width: 8),
+                      const Flexible(
+                        child: Text(
+                          'Frecuencia sincronizada',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                Text(
-                  r.bpm.isEmpty ? '—' : r.bpm,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w800,
-                    fontFamily: 'monospace',
-                    color: tema,
+                const SizedBox(width: 12),
+                Flexible(
+                  child: Text(
+                    r.bpm.isEmpty ? '—' : r.bpm,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w800,
+                      fontFamily: 'monospace',
+                      color: tema,
+                    ),
                   ),
                 ),
               ],
@@ -951,23 +972,32 @@ class _CardioEcgPageState extends State<CardioEcgPage>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  const Icon(Icons.show_chart, color: AppColors.info, size: 16),
-                  const SizedBox(width: 6),
-                  const Text(
-                    'TRAZADO DINÁMICO · DERIVACIÓN V1',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.1,
-                      color: AppColors.dark,
+              Expanded(
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.show_chart,
+                      color: AppColors.info,
+                      size: 16,
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 6),
+                    const Flexible(
+                      child: Text(
+                        'TRAZADO DINÁMICO · DERIVACIÓN V1',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.1,
+                          color: AppColors.dark,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
