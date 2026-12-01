@@ -24,11 +24,9 @@ env:
   # se compila a mano (incluido el servicio de correo).
   API_BASE_URL: https://consultorio-clinico-brayan.vercel.app/api
   MAIL_API_URL: https://consultorio-clinico.vercel.app
-  # IDs públicos de los proyectos (no son secretos). Se fijan aquí para que
-  # el despliegue no dependa de secrets desactualizados.
-  VERCEL_ORG_ID: team_aahNrkOLlAeHGSfsbKi6TgcR
-  VERCEL_PROJECT_ID_BACKEND: prj_OhiSz2w5mRurF8me63xhXwM7Uaip
-  VERCEL_PROJECT_ID_ECG: prj_b56rUuKz9yxGg4bRcHMcUr4AY6Vz
+  # El equipo se pasa con --scope; no se define VERCEL_ORG_ID/PROJECT_ID
+  # porque el CLI intenta leer settings antes de `vercel link` y falla.
+  VERCEL_TEAM: brayans-projects-c7465d22
 
 jobs:
   # =========================================================================
@@ -77,7 +75,7 @@ jobs:
           echo "Longitud del token: ${#TOKEN}"
           # Un token con scope de equipo no resuelve /v2/user sin --scope;
           # no es un fallo, el despliegue se hace igualmente con el equipo.
-          if ! npx --yes vercel@latest whoami --token="$TOKEN" --scope=brayans-projects-c7465d22; then
+          if ! npx --yes vercel@latest whoami --token="$TOKEN" --scope="$VERCEL_TEAM"; then
             echo "::warning::whoami no resolvió la cuenta; se intentará el despliegue con el equipo"
           fi
 
@@ -85,11 +83,10 @@ jobs:
         working-directory: ./backend
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_PROJECT_ID: ${{ env.VERCEL_PROJECT_ID_BACKEND }}
         run: |
           TOKEN="$(printf '%s' "$VERCEL_TOKEN" | tr -d '[:space:]')"
-          npx --yes vercel@latest link --yes --project consultorio-clinico-brayan --scope=brayans-projects-c7465d22 --token="$TOKEN"
-          npx --yes vercel@latest deploy --prod --yes --token="$TOKEN" --scope=brayans-projects-c7465d22
+          npx --yes vercel@latest link --yes --project consultorio-clinico-brayan --scope="$VERCEL_TEAM" --token="$TOKEN"
+          npx --yes vercel@latest deploy --prod --yes --token="$TOKEN" --scope="$VERCEL_TEAM"
 
   # =========================================================================
   # DESPLIEGUE SERVICIO ECG - Vercel (ONNX)
@@ -128,11 +125,10 @@ jobs:
         working-directory: ./CardiologiaEGC
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_PROJECT_ID: ${{ env.VERCEL_PROJECT_ID_ECG }}
         run: |
           TOKEN="$(printf '%s' "$VERCEL_TOKEN" | tr -d '[:space:]')"
-          npx --yes vercel@latest link --yes --project consultorio-ecg --scope=brayans-projects-c7465d22 --token="$TOKEN"
-          npx --yes vercel@latest deploy --prod --yes --token="$TOKEN" --scope=brayans-projects-c7465d22
+          npx --yes vercel@latest link --yes --project consultorio-ecg --scope="$VERCEL_TEAM" --token="$TOKEN"
+          npx --yes vercel@latest deploy --prod --yes --token="$TOKEN" --scope="$VERCEL_TEAM"
 
   # =========================================================================
   # DESPLIEGUE FRONTEND - Firebase Hosting
