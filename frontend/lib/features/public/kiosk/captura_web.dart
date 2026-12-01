@@ -26,9 +26,44 @@ class CapturaWebDirecta {
 
   bool get activa => _video != null;
 
-  /// Abre la cámara frontal (o la que haya) y la deja reproduciendo.
-  /// Lanza [KioskCameraException] con mensaje accionable si algo falla.
-  Future<void> iniciar() async {
+  /// Cámaras que reporta el navegador (para el selector del kiosco).
+  Future<List<CamaraKioskDisponible>> listarCamaras() async {
+    if (!web.window.isSecureContext) {
+      throw const KioskCameraException(
+        KioskCameraError.denied,
+        'Abre la página con HTTPS (candado en la barra). Sin conexión segura el navegador bloquea la cámara.',
+      );
+    }
+    final List<web.MediaDeviceInfo> dispositivos;
+    try {
+      dispositivos = (await web.window.navigator.mediaDevices
+              .enumerateDevices()
+              .toDart)
+          .toDart;
+    } catch (_) {
+      throw const KioskCameraException(
+        KioskCameraError.notSupported,
+        'Este navegador no permite listar las cámaras. Prueba en Chrome o Edge.',
+      );
+    }
+    final videos = dispositivos.where((d) => d.kind == 'videoinput').toList();
+    final patronFrontal = RegExp(r'front|frontal|user|selfie', caseSensitive: false);
+    return [
+      for (var i = 0; i < videos.length; i++)
+        CamaraKioskDisponible(
+          id: videos[i].deviceId,
+          nombre: videos[i].label.isNotEmpty
+              ? videos[i].label
+              : 'Cámara ${i + 1}',
+          frontal: patronFrontal.hasMatch(videos[i].label),
+        ),
+    ];
+  }
+
+  /// Abre la cámara elegida por [idCamara] (deviceId de [listarCamaras]).
+  /// Sin id o con un deviceId vacío (permiso aún no dado) usa la frontal
+  /// por defecto. una sola apertura de stream, sin sondas previas.
+  Future<void> iniciar({String? idCamara}) async {
     if (_video != null) return;
     if (!web.window.isSecureContext) {
       throw const KioskCameraException(
@@ -38,15 +73,33 @@ class CapturaWebDirecta {
     }
     web.MediaStream? stream;
     try {
-      // 1) Intento frontal (selfies). 2) Cualquier cámara disponible.
-      try {
-        stream = await _abrir({'facingMode': 'user'});
-      } catch (e) {
-        final nombre = _domErrorName(e);
-        if (nombre == 'OverconstrainedError' || nombre == 'NotFoundError') {
-          stream = await _abrir(null);
-        } else {
+      if (idCamara != null && idCamara.isNotEmpty) {
+        // La cámara elegida no se sustituye en silencio por otra.
+        try {
+          stream = await _abrir({
+            'deviceId': {'exact': idCamara},
+          });
+        } catch (e) {
+          final nombre = _domErrorName(e);
+          if (nombre == 'OverconstrainedError' || nombre == 'NotFoundError') {
+            throw const KioskCameraException(
+              KioskCameraError.noCamera,
+              'La cámara elegida ya no está disponible. Vuelve a elegirla.',
+            );
+          }
           rethrow;
+        }
+      } else {
+        // Sin permiso aún el deviceId llega vacío: abrir la cámara por defecto.
+        try {
+          stream = await _abrir({'facingMode': 'user'});
+        } catch (e) {
+          final nombre = _domErrorName(e);
+          if (nombre == 'OverconstrainedError' || nombre == 'NotFoundError') {
+            stream = await _abrir(null);
+          } else {
+            rethrow;
+          }
         }
       }
       final video = web.HTMLVideoElement()

@@ -1,0 +1,14 @@
+[project]
+name = "consultorio-ecg"
+version = "1.0.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.117.1",
+    "uvicorn>=0.30.0",
+    "numpy>=2.0.0",
+    "python-multipart>=0.0.9",
+    "onnxruntime>=1.20.0",
+]
+
+[tool.vercel]
+entrypoint = "app:app"

@@ -4,6 +4,7 @@
 class EcgAnalysis {
   const EcgAnalysis({
     required this.diagnosticoPrincipal,
+    this.posibleCondicion = '',
     required this.confianza,
     required this.desglose,
     required this.bpm,
@@ -13,6 +14,9 @@ class EcgAnalysis {
 
   /// Dictamen con mayor probabilidad emitido por el modelo.
   final String diagnosticoPrincipal;
+
+  /// Resultado del modelo como "posible condición" (no diagnóstico).
+  final String posibleCondicion;
 
   /// Confianza del dictamen principal en porcentaje (0..100).
   final double confianza;
@@ -44,6 +48,9 @@ class EcgAnalysis {
         : double.tryParse('${json['confianza']}') ?? 0;
     return EcgAnalysis(
       diagnosticoPrincipal: (json['diagnostico_principal'] ?? '').toString(),
+      posibleCondicion:
+          (json['posible_condicion'] ?? json['diagnostico_principal'] ?? '')
+              .toString(),
       confianza: confianza,
       desglose: desglose,
       bpm: (json['bpm'] ?? '').toString(),

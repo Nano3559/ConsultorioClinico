@@ -45,6 +45,8 @@ function getApp() {
   delete require.cache[path.resolve(__dirname, '../../src/routes/kioscoRoutes.js')];
   delete require.cache[path.resolve(__dirname, '../../src/controllers/preconsultaController.js')];
   delete require.cache[path.resolve(__dirname, '../../src/routes/preconsultaRoutes.js')];
+  delete require.cache[path.resolve(__dirname, '../../src/controllers/ecgController.js')];
+  delete require.cache[path.resolve(__dirname, '../../src/routes/ecgRoutes.js')];
 
   const app = require('../../src/app');
   return app;
@@ -65,6 +67,8 @@ function restore() {
   delete require.cache[path.resolve(__dirname, '../../src/routes/kioscoRoutes.js')];
   delete require.cache[path.resolve(__dirname, '../../src/controllers/preconsultaController.js')];
   delete require.cache[path.resolve(__dirname, '../../src/routes/preconsultaRoutes.js')];
+  delete require.cache[path.resolve(__dirname, '../../src/controllers/ecgController.js')];
+  delete require.cache[path.resolve(__dirname, '../../src/routes/ecgRoutes.js')];
 }
 
 module.exports = { getApp, restore };

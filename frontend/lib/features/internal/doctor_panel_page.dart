@@ -19,9 +19,15 @@ class DoctorPanelPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     final clinic = context.watch<ClinicProvider>();
-    final doctorId = auth.currentUser?.doctorId;
+    final user = auth.currentUser;
+    final resuelto = clinic.doctorForUser(
+      user?.doctorId,
+      email: user?.email,
+      name: user?.name,
+    );
+    final doctorId = resuelto?.id ?? user?.doctorId;
 
-    if (doctorId == null) {
+    if (doctorId == null && !clinic.isLoading) {
       return const Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -51,40 +57,43 @@ class DoctorPanelPage extends StatelessWidget {
       );
     }
 
-    if (clinic.error != null && clinic.error!.isNotEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.error_outline, size: 48, color: AppColors.danger),
-            const SizedBox(height: 12),
-            Text(
-              'Error al cargar el panel',
-              style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
+    final doctor = resuelto ?? clinic.doctorById(doctorId ?? '');
+    if (doctor == null) {
+      if (clinic.error != null && clinic.error!.isNotEmpty) {
+        return Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(
+                Icons.error_outline,
+                size: 48,
                 color: AppColors.danger,
               ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              clinic.error!,
-              style: const TextStyle(fontSize: 14, color: AppColors.muted),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 16),
-            ElevatedButton.icon(
-              onPressed: () => clinic.setAuthToken(null),
-              icon: const Icon(Icons.refresh),
-              label: const Text('Reintentar'),
-            ),
-          ],
-        ),
-      );
-    }
-
-    final doctor = clinic.doctorById(doctorId);
-    if (doctor == null) {
+              const SizedBox(height: 12),
+              const Text(
+                'Error al cargar el panel',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.danger,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                clinic.error!,
+                style: const TextStyle(fontSize: 14, color: AppColors.muted),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton.icon(
+                onPressed: () => clinic.loadAll(),
+                icon: const Icon(Icons.refresh),
+                label: const Text('Reintentar'),
+              ),
+            ],
+          ),
+        );
+      }
       return const Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -114,7 +123,7 @@ class DoctorPanelPage extends StatelessWidget {
 
     final today =
         clinic
-            .appointmentsOfDoctor(doctorId)
+            .appointmentsOfDoctor(doctor.id)
             .where(
               (a) =>
                   a.date.year == DateTime.now().year &&
@@ -182,7 +191,12 @@ class DoctorPanelPage extends StatelessWidget {
         ),
         const SizedBox(height: 20),
         // Acceso directo al módulo exclusivo del cardiólogo (ECG con IA).
-        if (clinic.esCardiologo(doctorId)) _TarjetaEcg(),
+        if (clinic.esCardiologo(
+          doctor.id,
+          email: auth.currentUser?.email ?? doctor.email,
+          name: auth.currentUser?.name ?? doctor.name,
+        ))
+          _TarjetaEcg(),
         const Text(
           'Citas de hoy',
           style: TextStyle(

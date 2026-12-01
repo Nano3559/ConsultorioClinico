@@ -34,6 +34,19 @@ class AuthProvider extends ChangeNotifier {
   /// Token (ID token de Firebase) de la sesión activa.
   String? get token => _token;
 
+  /// Devuelve un ID token fresco para llamar a la API. Firebase lo cachea
+  /// hasta su expiración; [forceRefresh] se usa tras un 401.
+  Future<String?> idToken({bool forceRefresh = false}) async {
+    final u = _auth.currentUser;
+    if (u == null) return null;
+    try {
+      _token = await u.getIdToken(forceRefresh);
+      return _token;
+    } catch (_) {
+      return _token;
+    }
+  }
+
   /// Tipo de perfil asociado ('medico' | 'paciente') y su id en la BD.
   String? get perfilTipo => _perfilTipo;
   String? get perfilId => _perfilId;
@@ -51,6 +64,11 @@ class AuthProvider extends ChangeNotifier {
 
   Future<void> _loadProfile(dynamic u) async {
     _uid = u.uid;
+    try {
+      _token = await u.getIdToken();
+    } catch (_) {
+      _token = null;
+    }
     try {
       final doc = await _db.collection('usuarios').doc(u.uid).get();
       if (doc.exists) {

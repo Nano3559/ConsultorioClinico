@@ -1,11 +1,13 @@
 import 'dart:async';
 
 import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:lottie/lottie.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/widgets/ambient_background.dart';
+import 'captura_web_stub.dart' if (dart.library.js_interop) 'captura_web.dart';
 import 'kiosk_camera_service.dart';
 import 'kiosk_service.dart';
 import 'kiosk_sync_service.dart';
@@ -35,7 +37,19 @@ class _KioskPageState extends State<KioskPage> {
   static const int _countdownFrom = 4;
 
   final KioskCameraService _camera = KioskCameraService(frontPreference: true);
+
+  /// En web se captura directo del <video> (una sola apertura); en el resto
+  /// se usa el plugin. Misma API de foto para todo el flujo.
+  final CapturaWebDirecta _camWeb = CapturaWebDirecta();
+  bool get _esWeb => kIsWeb;
+
   final KioskService _service = KioskService();
+
+  /// Cámaras detectadas y elección del operador (como en PreConsulta IA).
+  List<CamaraKioskDisponible> _camaras = const [];
+  String? _idCamaraElegida;
+  bool _selectorCamaras = false;
+  bool _camaraLista = false;
 
   /// Sincronización con la nube (plantillas + versión del modelo): corre en
   /// segundo plano cada KIOSCO_SYNC_MINUTOS y descarga solo lo que cambió
@@ -71,9 +85,13 @@ class _KioskPageState extends State<KioskPage> {
     });
   }
 
+  /// Primero enumera las cámaras: sin ninguna avisa; con una la abre; con
+  /// varias muestra el selector (la frontal queda preseleccionada).
   Future<void> _initCamera() async {
     setState(() {
       _initializing = true;
+      _camaraLista = false;
+      _selectorCamaras = false;
       _error = null;
       _photo = null;
       _stage = _KioskStage.idle;
@@ -82,13 +100,71 @@ class _KioskPageState extends State<KioskPage> {
       _stopCountdown();
     });
     try {
-      // Timeout anti-congelamiento: en algunos equipos de escritorio el
-      // plugin de cámara no responde nunca (sin cámara, driver ocupado) y
-      // sin esto la pantalla queda en "Iniciando cámara…" para siempre.
-      // Vencido el plazo se muestra el panel de error con Reintentar.
-      await _camera.initialize().timeout(const Duration(seconds: 15));
+      final camaras = await _listarCamaras().timeout(
+        const Duration(seconds: 25),
+      );
       if (!mounted) return;
-      setState(() => _initializing = false);
+      if (camaras.isEmpty) {
+        setState(() {
+          _initializing = false;
+          _error = const KioskCameraException(
+            KioskCameraError.noCamera,
+            'No se detectó ninguna cámara conectada a este dispositivo.',
+          );
+        });
+        return;
+      }
+      if (camaras.length > 1) {
+        setState(() {
+          _camaras = camaras;
+          _idCamaraElegida = CamaraKioskDisponible.preferida(camaras)?.id;
+          _selectorCamaras = true;
+          _initializing = false;
+        });
+        return;
+      }
+      await _abrirCamara(camaras.first.id);
+    } on TimeoutException {
+      if (!mounted) return;
+      setState(() {
+        _initializing = false;
+        _error = const KioskCameraException(
+          KioskCameraError.notSupported,
+          'La cámara tardó demasiado en responder. Revise que esté conectada y libre, y reintente.',
+        );
+      });
+    } on KioskCameraException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _initializing = false;
+        _error = e;
+      });
+    }
+  }
+
+  Future<List<CamaraKioskDisponible>> _listarCamaras() =>
+      _esWeb ? _camWeb.listarCamaras() : _camera.listarCamaras();
+
+  /// Abre la cámara elegida y arranca el conteo.
+  Future<void> _abrirCamara(String? idCamara) async {
+    setState(() {
+      _initializing = true;
+      _selectorCamaras = false;
+      _error = null;
+    });
+    try {
+      if (_esWeb) {
+        await _camWeb.iniciar(idCamara: idCamara);
+      } else {
+        await _camera
+            .initialize(idCamara: idCamara)
+            .timeout(const Duration(seconds: 25));
+      }
+      if (!mounted) return;
+      setState(() {
+        _camaraLista = true;
+        _initializing = false;
+      });
       _startCountdown();
     } on TimeoutException {
       if (!mounted) return;
@@ -114,16 +190,27 @@ class _KioskPageState extends State<KioskPage> {
   /// liberando el dispositivo mientras la nueva intenta inicializarse, y en
   /// móvil eso produce `CameraException: Camera has been disposed` o deja la
   /// pantalla en negro de forma intermitente entre pacientes.
+  Future<void> _liberarCamara() async {
+    if (_esWeb) {
+      await _camWeb.liberar();
+    } else {
+      await _camera.dispose();
+    }
+    _camaraLista = false;
+  }
+
   Future<void> _reiniciar() async {
     _stopCountdown();
-    await _camera.dispose();
+    await _liberarCamara();
     if (!mounted) return;
     await _initCamera();
   }
 
   void _startCountdown() {
     _stopCountdown();
-    if (_photo != null ||
+    if (!_camaraLista ||
+        _selectorCamaras ||
+        _photo != null ||
         _error != null ||
         _extraBusy ||
         _stage != _KioskStage.idle) {
@@ -150,7 +237,9 @@ class _KioskPageState extends State<KioskPage> {
     _stopCountdown();
     setState(() => _extraBusy = auto);
     try {
-      final photo = await _camera.capture();
+      final photo = _esWeb
+          ? await _camWeb.capturarFoto()
+          : await _camera.capture();
       if (!mounted) return;
       setState(() {
         _photo = photo;
@@ -273,7 +362,11 @@ class _KioskPageState extends State<KioskPage> {
   void dispose() {
     _stopCountdown();
     _sync.dispose();
-    _camera.dispose();
+    if (_esWeb) {
+      unawaited(_camWeb.liberar());
+    } else {
+      unawaited(_camera.dispose());
+    }
     super.dispose();
   }
 
@@ -601,7 +694,7 @@ class _KioskPageState extends State<KioskPage> {
   }
 
   Widget _viewfinderStack(double side) {
-    final ready = _camera.isInitialized && _error == null;
+    final ready = _camaraLista && _error == null;
     final puedeCapturar =
         _photo == null && ready && !_extraBusy && !_initializing;
     return ClipRRect(
@@ -613,14 +706,14 @@ class _KioskPageState extends State<KioskPage> {
           if (_photo == null && ready) _pulseFaceGuide(side),
           if (_photo == null) _cornerBrackets(side),
           if (_initializing) _loadingLayer(),
+          if (_selectorCamaras) _selectorLayer(),
           if (_stage == _KioskStage.verifying) _verifyingLayer(),
           Positioned(top: 12, left: 12, right: 12, child: _statusChip()),
-          // Cambiar de cámara (frontal/trasera): si sale otra cosa que tu
-          // rostro (techo, pared), probablemente está activa la cámara
-          // equivocada. Requiere reiniciar la vista previa.
-          if (_photo == null && ready && !_extraBusy)
+          // Elegir cámara (frontal/trasera o varias webcams): si sale otra
+          // cosa que el rostro del paciente, aquí se corrige sin reiniciar.
+          if (_photo == null && ready && !_extraBusy && !_selectorCamaras)
             Positioned(top: 56, right: 12, child: _botonCamara()),
-          if (_photo == null && ready && !_extraBusy)
+          if (_photo == null && ready && !_extraBusy && !_selectorCamaras)
             Positioned(
               bottom: 14,
               left: 14,
@@ -629,7 +722,7 @@ class _KioskPageState extends State<KioskPage> {
             ),
           // Botón de captura SUPERPUESTO al visor (overlap): grande,
           // circular y siempre a mano; el de abajo se oculta en este estado.
-          if (puedeCapturar)
+          if (puedeCapturar && !_selectorCamaras)
             Positioned(
               bottom: 52,
               left: 0,
@@ -641,18 +734,101 @@ class _KioskPageState extends State<KioskPage> {
     );
   }
 
-  /// Botón para alternar frontal/trasera sobre el visor.
+  /// Selector de cámara (mismo patrón que PreConsulta IA).
+  Widget _selectorLayer() {
+    return Container(
+      color: const Color(0xCC0B3B37),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.switch_video_outlined,
+                size: 40,
+                color: Colors.white70,
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Elige la cámara del kiosco',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final c in _camaras)
+                    ChoiceChip(
+                      avatar: Icon(
+                        c.frontal
+                            ? Icons.person_outline
+                            : Icons.videocam_outlined,
+                        size: 16,
+                      ),
+                      label: Text(c.nombre),
+                      selected: _idCamaraElegida == c.id,
+                      onSelected: (_) =>
+                          setState(() => _idCamaraElegida = c.id),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              FilledButton.icon(
+                onPressed: _idCamaraElegida == null
+                    ? null
+                    : () => _abrirCamara(_idCamaraElegida),
+                icon: const Icon(Icons.videocam, size: 18),
+                label: const Text('Usar esta cámara'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Abre el selector para cambiar de cámara en caliente.
   Widget _botonCamara() {
     return GestureDetector(
       onTap: () async {
+        _stopCountdown();
         try {
-          await _camera.switchCamera();
+          final camaras = await _listarCamaras().timeout(
+            const Duration(seconds: 25),
+          );
           if (!mounted) return;
-          setState(() {});
-          _startCountdown();
+          if (camaras.isEmpty) {
+            setState(() {
+              _error = const KioskCameraException(
+                KioskCameraError.noCamera,
+                'No se detectó ninguna cámara conectada a este dispositivo.',
+              );
+            });
+            return;
+          }
+          setState(() {
+            _camaras = camaras;
+            _idCamaraElegida ??= CamaraKioskDisponible.preferida(camaras)?.id;
+            _selectorCamaras = true;
+          });
         } on KioskCameraException catch (e) {
           if (!mounted) return;
           setState(() => _error = e);
+        } on TimeoutException {
+          if (!mounted) return;
+          setState(() {
+            _error = const KioskCameraException(
+              KioskCameraError.notSupported,
+              'La cámara tardó demasiado en responder. Intente de nuevo.',
+            );
+          });
         }
       },
       child: Container(
@@ -713,6 +889,8 @@ class _KioskPageState extends State<KioskPage> {
       return Image.memory(_photo!.bytes, fit: BoxFit.cover);
     }
     if (ready) {
+      // En web se usa el <video> directo (una sola apertura de cámara).
+      if (_esWeb) return _camWeb.vistaPrevia();
       final controller = _camera.controller;
       // Aspecto REAL del sensor (sin recorte): lo que ves es lo que se
       // captura. Antes el contenedor forzaba su propio aspecto y el preview
@@ -945,6 +1123,14 @@ class _KioskPageState extends State<KioskPage> {
         _error!.message,
         AppColors.danger,
         AppColors.dangerBg,
+      );
+    }
+    if (_selectorCamaras) {
+      return (
+        Icons.switch_video_outlined,
+        'Elija la cámara',
+        AppColors.info,
+        AppColors.infoBg,
       );
     }
     if (_stage == _KioskStage.verifying) {

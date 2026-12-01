@@ -59,11 +59,17 @@ class Doctor {
     this.photoUrl = '',
     this.phone = '',
     this.email = '',
+    this.specialtyName = '',
   });
 
   final String id;
   final String name;
   final String specialtyId;
+
+  /// Nombre textual de la especialidad tal como viene de la BD. Sirve como
+  /// respaldo cuando la FK `especialidad_id` está vacía o el catálogo aún no
+  /// cargó (p. ej. para detectar Cardiología).
+  final String specialtyName;
   final String description;
   final int yearsExperience;
   final DoctorSchedule schedule;
@@ -100,6 +106,7 @@ class Doctor {
       photoUrl: (json['foto_url'] ?? '').toString(),
       phone: (json['telefono'] ?? '').toString(),
       email: (json['email'] ?? '').toString(),
+      specialtyName: (json['especialidad'] ?? '').toString(),
     );
   }
 
@@ -139,11 +146,13 @@ class Doctor {
     String? photoUrl,
     String? phone,
     String? email,
+    String? specialtyName,
   }) {
     return Doctor(
       id: id,
       name: name ?? this.name,
       specialtyId: specialtyId ?? this.specialtyId,
+      specialtyName: specialtyName ?? this.specialtyName,
       description: description ?? this.description,
       yearsExperience: yearsExperience ?? this.yearsExperience,
       schedule: schedule ?? this.schedule,

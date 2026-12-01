@@ -189,4 +189,31 @@ module.exports = {
     // Endpoint del microservicio de visión.
     visionEndpoint: '/api/preconsulta/analizar',
   },
+
+  // Cardiología IA (carpeta CardiologiaEGC): servicio FastAPI + ONNX.
+  // El backend Node es el único que expone el análisis al frontend; valida el
+  // JWT/rol del médico y reenvía el CSV al servicio con una clave de servicio.
+  ecg: {
+    // Interruptor maestro del módulo.
+    enabled: process.env.ECG_ENABLED !== 'false',
+
+    // URL base del servicio FastAPI (Vercel separado). En local:
+    //   ECG_SERVICE_URL=http://localhost:8000
+    serviceUrl:
+      process.env.ECG_SERVICE_URL || 'https://consultorio-ecg.vercel.app',
+
+    // Clave compartida backend -> servicio ECG. El servicio la exige en el
+    // header x-ecg-key; sin ella responde 401 cuando está configurada.
+    serviceKey: process.env.ECG_SERVICE_KEY || '',
+
+    // Timeout de la inferencia (la primera llamada en frío carga ONNX).
+    timeoutMs: Number(process.env.ECG_TIMEOUT_MS) || 45000,
+
+    // Tamaño máximo del CSV aceptado (3 MB; un ECG de 12x2500 ocupa ~200 KB).
+    maxBytes: Number(process.env.ECG_MAX_BYTES) || 3 * 1024 * 1024,
+
+    // Análisis por IP en ventana de 15 minutos (la inferencia es la operación
+    // cara del módulo).
+    rateMax: Number(process.env.ECG_RATE_MAX) || 20,
+  },
 };

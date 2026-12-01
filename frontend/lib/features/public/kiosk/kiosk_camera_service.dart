@@ -27,6 +27,28 @@ class KioskPhoto {
   String get base64 => base64Encode(bytes);
 }
 
+/// Cámara detectada en el dispositivo (misma idea que PreConsulta IA).
+class CamaraKioskDisponible {
+  const CamaraKioskDisponible({
+    required this.id,
+    required this.nombre,
+    this.frontal = false,
+  });
+
+  /// `deviceId` en web; `name` del plugin `camera` en móvil/escritorio.
+  final String id;
+  final String nombre;
+  final bool frontal;
+
+  static CamaraKioskDisponible? preferida(List<CamaraKioskDisponible> camaras) {
+    if (camaras.isEmpty) return null;
+    for (final c in camaras) {
+      if (c.frontal) return c;
+    }
+    return camaras.first;
+  }
+}
+
 /// Acceso a la cámara para el kiosco y la reserva online.
 ///
 /// Regla de oro: la cámara se abre UNA sola vez por inicialización. Abrir y
@@ -41,6 +63,7 @@ class KioskCameraService {
   final bool frontPreference;
 
   CameraController? _controller;
+  List<CameraDescription> _descripciones = const [];
 
   CameraController? get controller => _controller;
 
@@ -48,16 +71,41 @@ class KioskCameraService {
 
   double? get aspectRatio => _controller?.value.aspectRatio;
 
-  /// Inicializa la cámara frontal si existe (trasera como respaldo).
-  /// Nunca deja la pantalla colgada: todo fallo termina en
-  /// [KioskCameraException] con mensaje accionable.
-  Future<void> initialize() async {
+  /// Lista las cámaras del dispositivo (móvil/escritorio) para dejar elegir.
+  Future<List<CamaraKioskDisponible>> listarCamaras() async {
+    _descripciones = await _camarasDisponibles();
+    return [
+      for (var i = 0; i < _descripciones.length; i++)
+        CamaraKioskDisponible(
+          id: _descripciones[i].name,
+          nombre: _nombreCamara(_descripciones[i], i),
+          frontal: _descripciones[i].lensDirection == CameraLensDirection.front,
+        ),
+    ];
+  }
+
+  String _nombreCamara(CameraDescription c, int indice) {
+    switch (c.lensDirection) {
+      case CameraLensDirection.front:
+        return 'Cámara frontal (selfie)';
+      case CameraLensDirection.back:
+        return 'Cámara trasera';
+      case CameraLensDirection.external:
+        return c.name.isNotEmpty ? c.name : 'Cámara ${indice + 1}';
+    }
+  }
+
+  /// Inicializa la cámara elegida por [idCamara] (una de las devueltas por
+  /// [listarCamaras]). Sin id usa la frontal/trasera según [frontPreference].
+  Future<void> initialize({String? idCamara}) async {
     if (_controller != null) {
-      if (_controller!.value.isInitialized) return;
+      if (_controller!.value.isInitialized && idCamara == null) return;
       await _cerrarSilencioso();
     }
 
-    final cameras = await _camarasDisponibles();
+    if (_descripciones.isEmpty) {
+      _descripciones = await _camarasDisponibles();
+    }
 
     final preferred = frontPreference
         ? CameraLensDirection.front
@@ -65,11 +113,14 @@ class KioskCameraService {
     final opposite = frontPreference
         ? CameraLensDirection.back
         : CameraLensDirection.front;
-    final selected = cameras.firstWhere(
-      (c) => c.lensDirection == preferred,
-      orElse: () => cameras.firstWhere(
-        (c) => c.lensDirection == opposite,
-        orElse: () => cameras.first,
+    final selected = _descripciones.firstWhere(
+      (c) => c.name == idCamara,
+      orElse: () => _descripciones.firstWhere(
+        (c) => c.lensDirection == preferred,
+        orElse: () => _descripciones.firstWhere(
+          (c) => c.lensDirection == opposite,
+          orElse: () => _descripciones.first,
+        ),
       ),
     );
 
@@ -182,7 +233,7 @@ class KioskCameraService {
     final previous = _controller;
     _controller = null;
     await previous?.dispose().catchError((_) {});
-    await initialize();
+    await initialize(idCamara: target.name);
   }
 
   /// Si la cámara actual es frontal (para etiquetar el botón de la UI).

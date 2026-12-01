@@ -1,4 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- La app consume la API y Firebase: sin esto la compilación release
+         no tiene red y no muestra ningún dato. Flutter solo lo agrega
+         automáticamente en debug/profile, por eso hay que declararlo aquí. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <!-- Kiosco de auto-check-in: acceso a la cámara para el reconocimiento facial -->
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-feature

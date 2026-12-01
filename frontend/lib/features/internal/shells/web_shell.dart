@@ -23,18 +23,11 @@ class WebShell extends StatefulWidget {
 class _WebShellState extends State<WebShell> {
   int _index = 0;
 
-  /// El cardiólogo entra directo a la pestaña de ECG con IA; se aplica una sola
-  /// vez (cuando la especialidad ya está cargada) y nunca pisa una elección del
-  /// usuario.
-  bool _ecgDefaultApplied = false;
-  bool _userSelected = false;
-
   void _select(int index, NavModule module) {
     if (module.route != null) {
       context.push(module.route!);
       return;
     }
-    _userSelected = true;
     setState(() => _index = index);
   }
 
@@ -46,13 +39,15 @@ class _WebShellState extends State<WebShell> {
     final clinic = context.watch<ClinicProvider>();
     final modules = stackModulesFor(
       user.role,
-      esCardiologo: clinic.esCardiologo(user.doctorId),
+      esCardiologo: clinic.esCardiologo(
+        user.doctorId,
+        email: user.email,
+        name: user.name,
+      ),
     );
-    final ecgIndex = modules.indexWhere((m) => m.key == 'ecg');
-    if (!_ecgDefaultApplied && !_userSelected && ecgIndex >= 0) {
-      _ecgDefaultApplied = true;
-      _index = ecgIndex;
-    }
+    // El cardiólogo aterriza en su panel (con la tarjeta de ECG) y puede abrir
+    // el módulo desde el sidebar o la tarjeta. No se fuerza la pestaña para no
+    // ocultarle el dashboard.
     if (_index >= modules.length) _index = 0;
     final current = modules[_index];
 
@@ -76,7 +71,6 @@ class _WebShellState extends State<WebShell> {
                       onSelect: (key) {
                         final i = modules.indexWhere((m) => m.key == key);
                         if (i >= 0 && i != _index) {
-                          _userSelected = true;
                           setState(() => _index = i);
                         }
                       },

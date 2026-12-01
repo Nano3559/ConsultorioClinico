@@ -39,11 +39,11 @@
 //     PATCH /api/pagos/:id/estado     { status }        -> Payment
 //   Reportes
 //     GET  /api/reportes?desde=&hasta=&medico=&especialidad=&estado=
-//   Cardiología IA (CardiologiaEGC, FastAPI + PyTorch)
-//     GET  /health                     -> { status }
-//     POST /api/analizar-ecg (multipart, CSV de 12 derivaciones)
-//          -> { diagnostico_principal, confianza, desglose, bpm,
-//               causas, recomendaciones }
+//   Cardiología IA (CardiologiaEGC, FastAPI + ONNX)
+//     GET  /ecg/health                 -> { disponible, modelo_listo }
+//     POST /ecg/analizar (text/csv + x-filename, requiere JWT)
+//          -> { posible_condicion, confianza, desglose, bpm,
+//               causas, recomendaciones, no_es_diagnostico }
 //   PreConsulta IA (rPPG + rostro + cuestionario)
 //     GET  /api/preconsulta/consentimiento             -> catálogo
 //     POST /api/preconsulta                            -> preconsulta
@@ -357,80 +357,106 @@ class ApiClient {
   void dispose() => _client.close();
 }
 
-/// Configuración del servicio de IA de ECG (carpeta CardiologiaEGC).
+/// Configuración del módulo de IA de ECG (carpeta CardiologiaEGC).
+///
+/// El frontend NO llama directo al servicio FastAPI: pasa por el backend Node
+/// (`/api/ecg/*`), que valida el JWT/ID token de Firebase y el rol de
+/// Cardiología antes de reenviar el CSV. Así el servicio de inferencia queda
+/// protegido con una clave de servicio que nunca viaja al navegador.
 class EcgApiConfig {
   EcgApiConfig._();
 
-  /// URL del servidor FastAPI del modelo ECG_ResNet1D (PyTorch). Se levanta
-  /// en local con: `uvicorn app:app --host 127.0.0.1 --port 8000`.
-  /// Se puede sobreescribir con:
-  /// flutter run --dart-define=ECG_API_BASE_URL=http://localhost:8000
-  static const String baseUrl = String.fromEnvironment(
-    'ECG_API_BASE_URL',
-    defaultValue: 'http://127.0.0.1:8000',
-  );
-
-  /// La inferencia del modelo suele responder en milisegundos; el margen cubre
-  /// equipos lentos sin dejar al usuario esperando si el servicio no responde.
-  static const Duration timeout = Duration(seconds: 20);
+  /// La primera inferencia en frío puede tardar en cargar el modelo ONNX.
+  static const Duration timeout = Duration(seconds: 45);
 }
 
-/// Cliente HTTP para el servicio de análisis de ECG de Cardiología.
-///
-/// Es un backend distinto al de Node.js (FastAPI + PyTorch), por eso mantiene
-/// su propia configuración ([EcgApiConfig]) reutilizando [ApiResult] para que
-/// el manejo de errores sea uniforme en toda la app.
+/// Cliente HTTP del análisis de ECG de Cardiología.
 class EcgApiClient {
   EcgApiClient({http.Client? client}) : _client = client ?? http.Client();
 
   final http.Client _client;
 
-  /// Comprueba si el servidor del modelo está activo (badge de estado).
-  Future<bool> servidorActivo() async {
+  Map<String, String> _headers(String token) => {
+    'Authorization': 'Bearer $token',
+  };
+
+  /// Comprueba si el backend y el modelo de ECG están disponibles.
+  Future<bool> servidorActivo({String? token}) async {
+    if (token == null || token.isEmpty) return false;
     try {
       final res = await _client
-          .get(Uri.parse('${EcgApiConfig.baseUrl}/health'))
-          .timeout(const Duration(seconds: 2));
-      return res.statusCode == 200;
+          .get(
+            Uri.parse('${ApiConfig.baseUrl}/ecg/health'),
+            headers: _headers(token),
+          )
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode != 200) return false;
+      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      if (decoded is! Map) return false;
+      final data = decoded['data'];
+      return data is Map &&
+          data['disponible'] == true &&
+          data['modelo_listo'] == true;
     } catch (_) {
       return false;
     }
   }
 
-  /// Envía el CSV de 12 derivaciones a `POST /api/analizar-ecg` y devuelve el
-  /// dictamen del modelo (diagnóstico, confianza, causas y recomendaciones).
+  /// Envía el CSV de 12 derivaciones a `POST /api/ecg/analizar` con el token
+  /// de la sesión y devuelve el resultado del modelo.
   Future<ApiResult<Map<String, dynamic>>> analizarEcg({
     required String nombreArchivo,
     required Uint8List bytes,
+    required String? token,
   }) async {
+    if (token == null || token.isEmpty) {
+      return ApiResult.failure(
+        'Tu sesión expiró. Vuelve a iniciar sesión para analizar el ECG.',
+        401,
+      );
+    }
     try {
       final req =
-          http.MultipartRequest(
-              'POST',
-              Uri.parse('${EcgApiConfig.baseUrl}/api/analizar-ecg'),
-            )
-            ..files.add(
-              http.MultipartFile.fromBytes(
-                'file',
-                bytes,
-                filename: nombreArchivo,
-              ),
-            );
+          http.Request('POST', Uri.parse('${ApiConfig.baseUrl}/ecg/analizar'))
+            ..headers.addAll(_headers(token))
+            ..headers['Content-Type'] = 'text/csv'
+            ..headers['x-filename'] = nombreArchivo
+            ..bodyBytes = bytes;
+
       final streamed = await _client
           .send(req)
           .timeout(EcgApiConfig.timeout)
           .then(http.Response.fromStream);
-      final decoded = jsonDecode(utf8.decode(streamed.bodyBytes));
-      if (decoded is Map<String, dynamic>) {
-        if (streamed.statusCode >= 200 && streamed.statusCode < 300) {
-          return ApiResult.success(decoded);
-        }
-        // FastAPI responde los errores con { "detail": "..." }.
-        final msg =
-            decoded['detail'] ?? decoded['message'] ?? 'Error del servidor';
-        return ApiResult.failure(msg.toString());
+
+      Map<String, dynamic>? decoded;
+      try {
+        final json = jsonDecode(utf8.decode(streamed.bodyBytes));
+        if (json is Map<String, dynamic>) decoded = json;
+        if (json is Map) decoded = Map<String, dynamic>.from(json);
+      } catch (_) {
+        decoded = null;
       }
-      return ApiResult.failure('Respuesta inesperada del servidor');
+
+      if (streamed.statusCode >= 200 && streamed.statusCode < 300) {
+        final data = decoded?['data'];
+        if (data is Map) {
+          return ApiResult.success(
+            Map<String, dynamic>.from(data),
+            streamed.statusCode,
+          );
+        }
+        return ApiResult.failure('Respuesta inesperada del servidor de ECG');
+      }
+
+      final msg =
+          decoded?['message'] ??
+          decoded?['detail'] ??
+          (streamed.statusCode == 401
+              ? 'Tu sesión expiró. Vuelve a iniciar sesión.'
+              : streamed.statusCode == 403
+              ? 'Solo el médico cardiólogo puede analizar ECG.'
+              : 'Error al analizar el ECG');
+      return ApiResult.failure(msg.toString(), streamed.statusCode);
     } on Exception {
       return ApiResult.failure('Sin conexión con el servidor de ECG');
     }

@@ -102,19 +102,35 @@ class ClinicProvider extends ChangeNotifier {
         _apiToken = null;
       }
 
-      await _loadEspecialidades();
-      await _loadHorarios();
-      await _loadMedicos();
-      await _loadPacientes();
+      // Cada sección se carga de forma independiente: si una fuente falla
+      // (p. ej. Supabase caído), el panel del médico sigue mostrando lo que
+      // sí se pudo obtener (catálogo de Firestore, perfil, etc.).
+      Future<void> seguro(Future<void> Function() carga) async {
+        try {
+          await carga();
+        } catch (_) {
+          // Se ignora: la UI muestra lo disponible.
+        }
+      }
+
+      await seguro(_loadEspecialidades);
+      await seguro(_loadHorarios);
+      await seguro(_loadMedicos);
+      await seguro(_loadPacientes);
 
       // Las citas/consultas/pagos son privadas: solo se cargan con sesion.
       if (_uid != null) {
-        await _loadCitas();
-        await _loadConsultas();
-        await _loadPagos();
+        await seguro(_loadCitas);
+        await seguro(_loadConsultas);
+        await seguro(_loadPagos);
       }
 
       if (_isMedico) _scopePatientsToMedico();
+
+      // Solo es un error bloqueante si un médico no pudo resolver su perfil.
+      if (_isMedico && _doctors.isEmpty) {
+        _error = 'No se pudo cargar el directorio de médicos.';
+      }
     } catch (e) {
       _error = 'No se pudo cargar la información. Revisa tu conexión.';
     } finally {
@@ -178,25 +194,50 @@ class ClinicProvider extends ChangeNotifier {
   bool _isOccupied(String m, String f, String h) =>
       _occupied.contains(_occKey(m, f, h));
 
+  /// Catálogo de especialidades. La API (Supabase) es la fuente principal;
+  /// si no responde, se usa el catálogo público de Firestore para que el
+  /// panel del médico siga funcionando (p. ej. para detectar Cardiología).
   Future<void> _loadEspecialidades() async {
-    final res = await _api.getJson('/especialidades');
-    if (!res.isSuccess) throw Exception(res.error);
-    final data = res.data?['data'];
+    List<dynamic> data = const [];
+    try {
+      final res = await _api.getJson('/especialidades');
+      if (res.isSuccess) data = res.data?['data'] as List? ?? const [];
+    } catch (_) {
+      data = const [];
+    }
+    if (data.isEmpty) {
+      try {
+        data = await _fs.getList('especialidades');
+      } catch (_) {
+        data = const [];
+      }
+    }
     _specialties
       ..clear()
       ..addAll(
-        (data as List? ?? []).whereType<Map>().map(
+        data.whereType<Map>().map(
           (e) => Specialty.fromApi(Map<String, dynamic>.from(e)),
         ),
       );
   }
 
   Future<void> _loadHorarios() async {
-    final res = await _api.getJson('/horarios');
-    if (!res.isSuccess) throw Exception(res.error);
-    final data = res.data?['data'];
+    List<dynamic> data = const [];
+    try {
+      final res = await _api.getJson('/horarios');
+      if (res.isSuccess) data = res.data?['data'] as List? ?? const [];
+    } catch (_) {
+      data = const [];
+    }
+    if (data.isEmpty) {
+      try {
+        data = await _fs.getList('horarios');
+      } catch (_) {
+        data = const [];
+      }
+    }
     final byDoctor = <String, Map<String, List<String>>>{};
-    for (final h in (data as List? ?? [])) {
+    for (final h in data) {
       if (h is! Map) continue;
       final med = (h['medico_id'] ?? '').toString();
       final dia = _shortDay((h['dia_semana'] ?? '').toString());
@@ -213,11 +254,22 @@ class ClinicProvider extends ChangeNotifier {
   }
 
   Future<void> _loadMedicos() async {
-    final res = await _api.getJson('/medicos');
-    if (!res.isSuccess) throw Exception(res.error);
-    final data = res.data?['data'];
+    List<dynamic> data = const [];
+    try {
+      final res = await _api.getJson('/medicos');
+      if (res.isSuccess) data = res.data?['data'] as List? ?? const [];
+    } catch (_) {
+      data = const [];
+    }
+    if (data.isEmpty) {
+      try {
+        data = await _fs.getList('medicos');
+      } catch (_) {
+        data = const [];
+      }
+    }
     _doctors.clear();
-    for (final m in (data as List? ?? [])) {
+    for (final m in data) {
       if (m is! Map) continue;
       final mm = Map<String, dynamic>.from(m);
       var sid = (mm['especialidad_id'] ?? '').toString();
@@ -502,18 +554,50 @@ class ClinicProvider extends ChangeNotifier {
     return s?.name;
   }
 
-  /// True si el médico indicado pertenece a la especialidad Cardiología
-  /// (por nombre, ej. "Cardiología"). Devuelve false si el médico o su
-  /// especialidad aún no se han cargado.
-  bool esCardiologo(String? doctorId) {
-    if (doctorId == null) return false;
-    for (final d in _doctors) {
-      if (d.id != doctorId) continue;
-      for (final s in _specialties) {
-        if (s.id == d.specialtyId) return s.isCardiologia;
+  /// Resuelve el perfil de médico del usuario. Prioriza el id guardado en
+  /// Firestore y, si falta o no coincide, cae al email de la sesión (casos en
+  /// los que el perfil se creó sin `perfilId`).
+  Doctor? doctorForUser(String? doctorId, {String? email, String? name}) {
+    if (doctorId != null && doctorId.isNotEmpty) {
+      for (final d in _doctors) {
+        if (d.id == doctorId) return d;
       }
     }
-    return false;
+    final mail = (email ?? '').trim().toLowerCase();
+    if (mail.isNotEmpty) {
+      for (final d in _doctors) {
+        if (d.email.trim().toLowerCase() == mail) return d;
+      }
+    }
+    final nombre = _normalizar(name ?? '');
+    if (nombre.isNotEmpty) {
+      for (final d in _doctors) {
+        if (_normalizar(d.name) == nombre) return d;
+      }
+    }
+    return null;
+  }
+
+  static String _normalizar(String texto) => texto
+      .toLowerCase()
+      .replaceAll(RegExp('[áàäâ]'), 'a')
+      .replaceAll(RegExp('[éèëê]'), 'e')
+      .replaceAll(RegExp('[íìïî]'), 'i')
+      .replaceAll(RegExp('[óòöô]'), 'o')
+      .replaceAll(RegExp('[úùüû]'), 'u')
+      .trim();
+
+  /// True si el médico indicado pertenece a la especialidad Cardiología.
+  /// Acepta el id de Firestore o el email como respaldo y usa el nombre de la
+  /// especialidad (FK o texto legacy) para no depender solo del catálogo.
+  bool esCardiologo(String? doctorId, {String? email, String? name}) {
+    final doctor = doctorForUser(doctorId, email: email, name: name);
+    if (doctor == null) return false;
+
+    for (final s in _specialties) {
+      if (s.id == doctor.specialtyId) return s.isCardiologia;
+    }
+    return _normalizar(doctor.specialtyName).contains('cardi');
   }
 
   List<Doctor> doctorsBySpecialty(String specialtyId) =>

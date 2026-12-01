@@ -8,7 +8,9 @@ import 'kiosk_camera_service.dart';
 /// (tests y escritorio). Este stub permite importar el archivo de forma
 /// condicional y mantener el resto del flujo intacto.
 class CapturaWebDirecta {
-  Future<void> iniciar() async {
+  Future<List<CamaraKioskDisponible>> listarCamaras() async => const [];
+
+  Future<void> iniciar({String? idCamara}) async {
     throw UnsupportedError(
       'La captura web solo está disponible en el navegador.',
     );

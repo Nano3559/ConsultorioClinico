@@ -4,12 +4,14 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/widgets/hover_card.dart';
 import '../../../core/widgets/section_header.dart';
 import '../../../data/models/ecg_analysis.dart';
 import '../../../services/api_client.dart';
+import '../../../state/auth_provider.dart';
 
 /// Módulo interno del médico cardiólogo: evaluación de ECG con IA.
 ///
@@ -19,7 +21,11 @@ import '../../../services/api_client.dart';
 /// recomendaciones). Se muestra como una pestaña dentro de `/app`, solo para un
 /// médico cuya especialidad es Cardiología.
 class CardioEcgPage extends StatefulWidget {
-  const CardioEcgPage({super.key});
+  const CardioEcgPage({super.key, this.tokenProvider});
+
+  /// Permite inyectar el token en pruebas sin montar Firebase/AuthProvider.
+  /// En la app real se obtiene del [AuthProvider] de la sesión.
+  final Future<String?> Function()? tokenProvider;
 
   @override
   State<CardioEcgPage> createState() => _CardioEcgPageState();
@@ -79,8 +85,15 @@ class _CardioEcgPageState extends State<CardioEcgPage>
     super.dispose();
   }
 
+  Future<String?> _token({bool forceRefresh = false}) async {
+    final inyectado = widget.tokenProvider;
+    if (inyectado != null) return inyectado();
+    return context.read<AuthProvider>().idToken(forceRefresh: forceRefresh);
+  }
+
   Future<void> _verificarServidor() async {
-    final ok = await _api.servidorActivo();
+    final token = await _token();
+    final ok = await _api.servidorActivo(token: token);
     if (!mounted) return;
     setState(() => _servidorOk = ok);
   }
@@ -235,10 +248,21 @@ class _CardioEcgPageState extends State<CardioEcgPage>
       _procesando = true;
       _error = null;
     });
-    final res = await _api.analizarEcg(
+    var token = await _token();
+    var res = await _api.analizarEcg(
       nombreArchivo: _nombreArchivo!,
       bytes: _bytes!,
+      token: token,
     );
+    // Si el token venció, se refresca una vez y se reintenta.
+    if (res.statusCode == 401) {
+      token = await _token(forceRefresh: true);
+      res = await _api.analizarEcg(
+        nombreArchivo: _nombreArchivo!,
+        bytes: _bytes!,
+        token: token,
+      );
+    }
     if (!mounted) return;
     if (!res.isSuccess) {
       setState(() {
@@ -880,7 +904,9 @@ class _CardioEcgPageState extends State<CardioEcgPage>
           ),
           const SizedBox(height: 18),
           Text(
-            r.diagnosticoPrincipal,
+            r.posibleCondicion.isNotEmpty
+                ? r.posibleCondicion
+                : r.diagnosticoPrincipal,
             style: TextStyle(
               fontSize: 23,
               fontWeight: FontWeight.w900,

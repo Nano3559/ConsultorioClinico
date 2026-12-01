@@ -132,7 +132,9 @@ void main() {
   testWidgets('Página de ECG de cardiología renderiza su vista interna', (
     tester,
   ) async {
-    await tester.pumpWidget(const MaterialApp(home: CardioEcgPage()));
+    await tester.pumpWidget(
+      MaterialApp(home: CardioEcgPage(tokenProvider: () async => null)),
+    );
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
 
