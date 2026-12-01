@@ -6,15 +6,25 @@ on:
   pull_request:
     branches: [main, Camila, Jhilian, brayan]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
-  # Versiones de herramientas
   FLUTTER_VERSION: '3.47.5'
   NODE_VERSION: '22.x'
   PYTHON_VERSION: '3.12'
+  # URLs públicas de producción: se inyectan en el build web para que el
+  # bundle de CI sea idéntico al que se despliega.
+  API_BASE_URL: https://consultorio-clinico-brayan.vercel.app/api
+  MAIL_API_URL: https://consultorio-clinico.vercel.app
 
 jobs:
   # =========================================================================
-  # FRONTEND - Flutter (no bloqueante para permitir merge)
+  # FRONTEND - Flutter
   # =========================================================================
   frontend:
     name: Frontend Flutter
@@ -30,6 +40,7 @@ jobs:
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
+          cache: true
 
       - name: Instalar dependencias Flutter
         working-directory: ./frontend
@@ -49,9 +60,9 @@ jobs:
         working-directory: ./frontend
         run: flutter test
 
-      - name: Compilar Flutter Web
+      - name: Compilar Flutter Web (producción)
         working-directory: ./frontend
-        run: flutter build web --release
+        run: flutter build web --release --dart-define=API_BASE_URL=$API_BASE_URL --dart-define=MAIL_API_URL=$MAIL_API_URL
 
       - name: Subir artefacto de build web
         uses: actions/upload-artifact@v4
@@ -61,7 +72,7 @@ jobs:
           retention-days: 7
 
   # =========================================================================
-  # BACKEND - Node.js + Express + Supabase (no bloqueante)
+  # BACKEND - Node.js + Express + Supabase
   # =========================================================================
   backend:
     name: Backend Node.js
@@ -99,10 +110,10 @@ jobs:
         run: node -e "require('./src/config/config'); console.log('Config OK');"
 
   # =========================================================================
-  # PYTHON - Microservicios (Visión + Cardiología IA) (no bloqueante)
+  # PYTHON - Visión / PreConsulta
   # =========================================================================
-  python:
-    name: Microservicios Python
+  python-vision:
+    name: Python Visión / PreConsulta
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -118,26 +129,41 @@ jobs:
 
       - name: Instalar dependencias Python (Visión)
         working-directory: ./backend/vision
-        run: |
-          pip install -r requirements.txt
+        run: pip install -r requirements.txt
+
+      - name: Pruebas de métricas de PreConsulta
+        working-directory: ./backend/vision
+        # El archivo usa unittest; no se instala pytest a propósito.
+        run: python -m unittest test_preconsulta_metrics -v
+
+  # =========================================================================
+  # PYTHON - Servicio de ECG (ONNX)
+  # =========================================================================
+  python-ecg:
+    name: Python ECG (ONNX)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
 
       - name: Instalar dependencias Python (Cardiología IA)
         working-directory: ./CardiologiaEGC
-        run: |
-          pip install -r requirements.txt
+        run: pip install -r requirements.txt
 
-      - name: Ejecutar pruebas Python existentes
-        working-directory: ./backend/vision
-        run: |
-          python -m pytest test_preconsulta_metrics.py -v
-
-      - name: Verificar importación de módulos Python
+      - name: Verificar carga del modelo ONNX
         working-directory: ./CardiologiaEGC
-        run: |
-          python -c "import app; print('CardiologiaEGC app importado correctamente')"
+        run: python -c "import app; assert app.SESION is not None, 'El modelo ONNX no se pudo cargar'; print('Modelo ONNX cargado correctamente')"
 
   # =========================================================================
-  # SEGURIDAD - Detección de secretos expuestos (no bloqueante)
+  # SEGURIDAD - Detección de secretos expuestos
   # =========================================================================
   security:
     name: Seguridad y secretos
@@ -152,13 +178,10 @@ jobs:
         uses: trufflesecurity/trufflehog@main
         with:
           path: ./
-          only-verified: false
-          fail: false
-          base-commit: origin/main
 
       - name: Verificar que no hay .env reales commiteados
         run: |
-          if git ls-files | grep -E '\.env$' | grep -v '.env.example'; then
+          if git ls-files | grep -E '(^|/)\.env($|\.)' | grep -vE '\.env\.example$'; then
             echo "ERROR: Se encontraron archivos .env reales commiteados"
             exit 1
           fi
@@ -169,13 +192,25 @@ jobs:
   # =========================================================================
   summary:
     name: Resumen de resultados
-    needs: [frontend, backend, python, security]
+    needs: [frontend, backend, python-vision, python-ecg, security]
     runs-on: ubuntu-latest
     if: always()
+
     steps:
-      - name: Mostrar estado de jobs
+      - name: Publicar resumen en GitHub Actions
         run: |
-          echo "Frontend: ${{ needs.frontend.result }}"
-          echo "Backend: ${{ needs.backend.result }}"
-          echo "Python: ${{ needs.python.result }}"
-          echo "Security: ${{ needs.security.result }}"
+          {
+            echo "## Resultados CI"
+            echo ""
+            echo "| Job | Resultado |"
+            echo "|---|---|"
+            echo "| Frontend Flutter | ${{ needs.frontend.result }} |"
+            echo "| Backend Node.js | ${{ needs.backend.result }} |"
+            echo "| Python Visión | ${{ needs.python-vision.result }} |"
+            echo "| Python ECG | ${{ needs.python-ecg.result }} |"
+            echo "| Seguridad | ${{ needs.security.result }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fallar si algún job falló
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1

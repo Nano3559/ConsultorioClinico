@@ -1,62 +1,134 @@
 name: CD - Despliegue Continuo (Hito 5)
 
+# Solo se despliega cuando el workflow de CI termina en verde sobre main.
+# Así un PR roto nunca puede publicar una versión rota.
 on:
-  push:
+  workflow_run:
+    workflows: ["CI - Hito 5"]
+    types: [completed]
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   FLUTTER_VERSION: '3.47.5'
   NODE_VERSION: '22.x'
+  # URLs públicas de producción: el bundle de CI debe ser idéntico al que
+  # se compila a mano (incluido el servicio de correo).
+  API_BASE_URL: https://consultorio-clinico-brayan.vercel.app/api
+  MAIL_API_URL: https://consultorio-clinico.vercel.app
+  # IDs públicos de los proyectos (no son secretos). Se fijan aquí para que
+  # el despliegue no dependa de secrets desactualizados.
+  VERCEL_ORG_ID: team_aahNrkOLlAeHGSfsbKi6TgcR
+  VERCEL_PROJECT_ID_BACKEND: prj_OhiSz2w5mRurF8me63xhXwM7Uaip
+  VERCEL_PROJECT_ID_ECG: prj_b56rUuKz9yxGg4bRcHMcUr4AY6Vz
 
 jobs:
   # =========================================================================
-  # VERIFICACIÓN PREVIA (reutiliza resultados de CI si existen)
+  # VERIFICACIÓN PREVIA
   # =========================================================================
-  verify-tests:
-    name: Verificar pruebas previas
+  verify:
+    name: Verificar que CI pasó
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     steps:
-      - name: Verificar que se ejecuta solo en main
-        run: echo "Despliegue autorizado en rama main"
+      - name: Mostrar contexto del despliegue
+        run: |
+          echo "Evento: ${{ github.event_name }}"
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            echo "Commit validado por CI: ${{ github.event.workflow_run.head_sha }}"
+            echo "Resultado de CI: ${{ github.event.workflow_run.conclusion }}"
+          fi
 
   # =========================================================================
   # DESPLIEGUE BACKEND - Vercel
   # =========================================================================
   deploy-backend:
     name: Desplegar Backend (Vercel)
-    needs: verify-tests
+    needs: verify
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    # Si los secrets no están configurados, el deploy se omite y el job
-    # termina en verde (evita que el CI/CD quede rojo por falta de tokens).
-    env:
-      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID_BACKEND }}
+    timeout-minutes: 15
+
     steps:
       - name: Checkout repositorio
         uses: actions/checkout@v4
 
-      - name: Instalar Vercel CLI
-        if: env.VERCEL_TOKEN != ''
-        run: npm install -g vercel@latest
+      - name: Instalar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Verificar token de Vercel
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "::error::Falta el secret VERCEL_TOKEN"
+            exit 1
+          fi
+          npx --yes vercel@latest whoami --token="$VERCEL_TOKEN"
 
       - name: Desplegar backend en Vercel
-        if: env.VERCEL_TOKEN != ''
         working-directory: ./backend
-        run: vercel --prod --token="$VERCEL_TOKEN"
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_PROJECT_ID: ${{ env.VERCEL_PROJECT_ID_BACKEND }}
+        run: npx --yes vercel@latest deploy --prod --yes --token="$VERCEL_TOKEN"
+
+  # =========================================================================
+  # DESPLIEGUE SERVICIO ECG - Vercel (ONNX)
+  # =========================================================================
+  deploy-ecg:
+    name: Desplegar Servicio ECG (Vercel)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Comprobar token de Vercel
+        id: token
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "configurado=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Sin VERCEL_TOKEN: se omite el despliegue del ECG"
+          else
+            echo "configurado=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Desplegar servicio ECG en Vercel
+        if: steps.token.outputs.configurado == 'true'
+        working-directory: ./CardiologiaEGC
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_PROJECT_ID: ${{ env.VERCEL_PROJECT_ID_ECG }}
+        run: npx --yes vercel@latest deploy --prod --yes --token="$VERCEL_TOKEN"
 
   # =========================================================================
   # DESPLIEGUE FRONTEND - Firebase Hosting
   # =========================================================================
   deploy-frontend:
     name: Desplegar Frontend (Firebase Hosting)
-    needs: verify-tests
+    needs: verify
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    env:
-      FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+    timeout-minutes: 30
+
     steps:
       - name: Checkout repositorio
         uses: actions/checkout@v4
@@ -66,6 +138,7 @@ jobs:
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
+          cache: true
 
       - name: Instalar dependencias Flutter
         working-directory: ./frontend
@@ -73,31 +146,57 @@ jobs:
 
       - name: Compilar Flutter Web para producción
         working-directory: ./frontend
-        run: flutter build web --release
+        run: flutter build web --release --dart-define=API_BASE_URL=$API_BASE_URL --dart-define=MAIL_API_URL=$MAIL_API_URL
+
+      - name: Comprobar token de Firebase
+        id: token
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: |
+          if [ -z "$FIREBASE_TOKEN" ]; then
+            echo "configurado=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Sin FIREBASE_TOKEN: se omite el despliegue web"
+          else
+            echo "configurado=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Instalar Firebase CLI
-        if: env.FIREBASE_TOKEN != ''
+        if: steps.token.outputs.configurado == 'true'
         run: npm install -g firebase-tools
 
       - name: Desplegar frontend en Firebase Hosting
-        if: env.FIREBASE_TOKEN != ''
+        if: steps.token.outputs.configurado == 'true'
         working-directory: ./frontend
-        run: firebase deploy --only hosting --token="$FIREBASE_TOKEN"
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: firebase deploy --only hosting --project consultorioclinico-2026 --non-interactive --token="$FIREBASE_TOKEN"
 
   # =========================================================================
-  # DESPLIEGUE MICROSERVICIO PYTHON - Render / Railway
+  # RESUMEN FINAL
   # =========================================================================
-  deploy-python:
-    name: Desplegar Microservicios Python
-    needs: verify-tests
+  summary:
+    name: Resumen de despliegue
+    needs: [deploy-backend, deploy-ecg, deploy-frontend]
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    steps:
-      - name: Checkout repositorio
-        uses: actions/checkout@v4
+    if: always()
 
-      - name: Notificar despliegue de microservicios Python
+    steps:
+      - name: Publicar resumen en GitHub Actions
         run: |
-          echo "Los microservicios Python (CardiologiaEGC, backend/vision) deben desplegarse"
-          echo "en Render/Railway/Vercel usando sus respectivos render.yaml o vercel.json"
-          echo "Configurar variables de entorno en el proveedor seleccionado."
+          {
+            echo "## Despliegue CD"
+            echo ""
+            echo "| Servicio | Resultado |"
+            echo "|---|---|"
+            echo "| Backend (Vercel) | ${{ needs.deploy-backend.result }} |"
+            echo "| Servicio ECG (Vercel) | ${{ needs.deploy-ecg.result }} |"
+            echo "| Frontend (Firebase) | ${{ needs.deploy-frontend.result }} |"
+            echo ""
+            echo "- Web: https://consultorioclinico-2026.web.app"
+            echo "- API: https://consultorio-clinico-brayan.vercel.app/api"
+            echo "- ECG: https://consultorio-ecg.vercel.app"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fallar si algún despliegue falló
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
