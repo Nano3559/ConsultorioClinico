@@ -35,17 +35,21 @@ class EcgAnalysis {
 
   /// Construye un [EcgAnalysis] desde el JSON del servicio de IA.
   factory EcgAnalysis.fromApi(Map<String, dynamic> json) {
+    // Un `NaN`/`Infinity` (p. ej. si llega como texto) rompería las barras
+    // de probabilidad y el trazado: se normaliza a 0.
+    double numero(dynamic v) {
+      final d = v is num ? v.toDouble() : double.tryParse('$v') ?? 0;
+      return d.isFinite ? d : 0;
+    }
+
     final desglose = <String, double>{};
     final raw = json['desglose'];
     if (raw is Map) {
       raw.forEach((k, v) {
-        final prob = v is num ? v.toDouble() : double.tryParse('$v') ?? 0;
-        desglose['$k'] = prob;
+        desglose['$k'] = numero(v);
       });
     }
-    final confianza = json['confianza'] is num
-        ? (json['confianza'] as num).toDouble()
-        : double.tryParse('${json['confianza']}') ?? 0;
+    final confianza = numero(json['confianza']);
     return EcgAnalysis(
       diagnosticoPrincipal: (json['diagnostico_principal'] ?? '').toString(),
       posibleCondicion:

@@ -69,6 +69,29 @@ void main() {
     expect(r.bpm, '');
   });
 
+  test('EcgAnalysis.fromApi normaliza NaN e Infinity a 0', () {
+    // Un valor no finito en las barras de probabilidad rompería el render.
+    final r = EcgAnalysis.fromApi(<String, dynamic>{
+      'confianza': double.nan,
+      'bpm': 'NaN',
+      'desglose': <String, dynamic>{
+        'Ritmo Sinusal Normal': double.infinity,
+        'Fibrilación Auricular (AFib)': double.negativeInfinity,
+        'Bloqueo de Rama Izquierda (LBBB)': 'NaN',
+        'Contracción Ventricular Prematura (PVC)': 12.5,
+      },
+    });
+
+    expect(r.confianza, 0);
+    expect(r.desglose['Ritmo Sinusal Normal'], 0);
+    expect(r.desglose['Fibrilación Auricular (AFib)'], 0);
+    expect(r.desglose['Bloqueo de Rama Izquierda (LBBB)'], 0);
+    expect(r.desglose['Contracción Ventricular Prematura (PVC)'], 12.5);
+    for (final v in r.desglose.values) {
+      expect(v.isFinite, isTrue);
+    }
+  });
+
   test('Specialty.isCardiologia solo marca la especialidad Cardiología', () {
     const cardio = Specialty(
       id: '1',

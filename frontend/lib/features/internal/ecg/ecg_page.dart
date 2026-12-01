@@ -12,6 +12,7 @@ import '../../../core/widgets/section_header.dart';
 import '../../../data/models/ecg_analysis.dart';
 import '../../../services/api_client.dart';
 import '../../../state/auth_provider.dart';
+import 'ecg_csv.dart';
 
 /// Módulo interno del médico cardiólogo: evaluación de ECG con IA.
 ///
@@ -142,64 +143,6 @@ class _CardioEcgPageState extends State<CardioEcgPage>
     }
   }
 
-  /// Convierte un token a número aceptando coma decimal ("0,5").
-  double? _numero(String token) {
-    var t = token.trim().replaceAll('\u00a0', '').replaceAll(' ', '');
-    if (t.isEmpty) return null;
-    if (t.contains(',') && !t.contains('.')) {
-      t = t.replaceAll(',', '.'); // coma decimal
-    } else if (t.contains(',')) {
-      t = t.replaceAll(',', ''); // separador de miles
-    }
-    return double.tryParse(t);
-  }
-
-  /// Extrae la derivación V1 del CSV (columna 7 / fila 7) para el trazado.
-  ///
-  /// Tolera separadores `;`, tabulación y `,`, encabezados, coma decimal y
-  /// archivos transpuestos (12 derivaciones en filas), igual que el backend.
-  List<double> _parsearPuntos(String texto) {
-    final lineas = texto
-        .split(RegExp(r'\r?\n'))
-        .map((l) => l.trim())
-        .where((l) => l.isNotEmpty)
-        .toList();
-    if (lineas.isEmpty) return const [];
-
-    var delim = ',';
-    for (final c in [';', '\t', ',']) {
-      if (lineas.first.contains(c)) {
-        delim = c;
-        break;
-      }
-    }
-
-    final filas = <List<double?>>[];
-    for (final ln in lineas) {
-      final partes = ln.split(delim);
-      if (partes.length < 2) continue;
-      final fila = partes.map(_numero).toList();
-      // Encabezado o metadatos sin valores numéricos: se ignora.
-      if (fila.every((v) => v == null)) continue;
-      filas.add(fila);
-    }
-    if (filas.isEmpty) return const [];
-
-    final ancho = filas.map((f) => f.length).reduce(math.max);
-    for (final f in filas) {
-      while (f.length < ancho) {
-        f.add(null);
-      }
-    }
-
-    final transpuesto = filas.length <= 15 && ancho > 15;
-    final serie = transpuesto
-        ? filas[filas.length > 6 ? 6 : 0]
-        : [for (final f in filas) f[ancho > 6 ? 6 : 0]];
-
-    return [for (final v in serie) ?v];
-  }
-
   Future<void> _seleccionarCsv() async {
     try {
       final res = await FilePicker.platform.pickFiles(
@@ -225,7 +168,9 @@ class _CardioEcgPageState extends State<CardioEcgPage>
         return;
       }
       final texto = String.fromCharCodes(bytes);
-      final puntos = _parsearPuntos(texto);
+      final puntos = parsearDerivacionV1(
+        texto,
+      ).where((p) => p.isFinite).toList();
       if (puntos.isEmpty) {
         setState(() => _error = 'El CSV no contiene lecturas válidas de ECG.');
         return;
@@ -236,13 +181,15 @@ class _CardioEcgPageState extends State<CardioEcgPage>
         if (p < min) min = p;
         if (p > max) max = p;
       }
+      final rango = max - min;
+      final rangoSeguro = rango.isFinite && rango > 0 ? rango : 1.0;
       setState(() {
         _nombreArchivo = nombre;
         _bytes = bytes;
         _puntos = puntos;
-        _min = min;
-        _rango = max - min == 0 ? 1 : max - min;
-        _umbral = min + _rango * 0.75;
+        _min = min.isFinite ? min : 0.0;
+        _rango = rangoSeguro;
+        _umbral = _min + rangoSeguro * 0.75;
         _resultado = null;
         _error = null;
       });
@@ -1380,7 +1327,17 @@ class _TrazadoPainter extends CustomPainter {
 
     final path = Path();
     final paso = size.width / maxVentana;
+    // Blindaje: un solo valor no finito haría que Skia descarte todo el
+    // trazado (o el lienzo completo). Se omite y se retoma el trazo.
+    final rangoSeguro = rango.isFinite && rango > 0 ? rango : 1.0;
+    final minSeguro = min.isFinite ? min : 0.0;
+    var trazando = false;
     for (var i = 0; i < valores.length; i++) {
+      final valor = valores[i];
+      if (!valor.isFinite) {
+        trazando = false;
+        continue;
+      }
       final x = estatica
           ? (valores.length <= 1
                 ? size.width
@@ -1388,9 +1345,14 @@ class _TrazadoPainter extends CustomPainter {
           : size.width - (valores.length - i) * paso;
       final y =
           size.height -
-          (((valores[i] - min) / rango) * (size.height - 30) + 15);
-      if (i == 0) {
+          (((valor - minSeguro) / rangoSeguro) * (size.height - 30) + 15);
+      if (!x.isFinite || !y.isFinite) {
+        trazando = false;
+        continue;
+      }
+      if (!trazando) {
         path.moveTo(x, y);
+        trazando = true;
       } else {
         path.lineTo(x, y);
       }
