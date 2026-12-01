@@ -389,7 +389,11 @@ class EcgApiClient {
             Uri.parse('${ApiConfig.baseUrl}/ecg/health'),
             headers: _headers(token),
           )
-          .timeout(const Duration(seconds: 6));
+          // 6 s es poco para el primer arranque en frío del servicio de IA.
+          .timeout(const Duration(seconds: 15));
+      // 304 = el navegador revalidó una respuesta anterior que era válida;
+      // no significa que el servicio esté caído.
+      if (res.statusCode == 304) return true;
       if (res.statusCode != 200) return false;
       final decoded = jsonDecode(utf8.decode(res.bodyBytes));
       if (decoded is! Map) return false;

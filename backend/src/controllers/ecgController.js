@@ -125,6 +125,8 @@ async function llamarServicio(ruta, opciones = {}) {
  * Comprueba que el servicio de inferencia esté vivo y con el modelo cargado.
  */
 async function health(req, res) {
+  // Es una comprobación de estado: no debe cachearse ni revalidarse con 304.
+  res.set('Cache-Control', 'no-store');
   if (!config.ecg.enabled) {
     return sendSuccess(res, { disponible: false, motivo: 'deshabilitado' });
   }

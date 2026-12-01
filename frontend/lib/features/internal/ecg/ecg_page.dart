@@ -40,6 +40,7 @@ class _CardioEcgPageState extends State<CardioEcgPage>
 
   Timer? _healthTimer;
   bool? _servidorOk;
+  int _fallosSalud = 0;
 
   String? _nombreArchivo;
   Uint8List? _bytes;
@@ -71,8 +72,10 @@ class _CardioEcgPageState extends State<CardioEcgPage>
     super.initState();
     _anim.addListener(_avanzarTrazado);
     _verificarServidor();
+    // El servicio puede tardar en arrancar en frío; no conviene solapar
+    // comprobaciones cada pocos segundos.
     _healthTimer = Timer.periodic(
-      const Duration(seconds: 6),
+      const Duration(seconds: 20),
       (_) => _verificarServidor(),
     );
   }
@@ -92,10 +95,24 @@ class _CardioEcgPageState extends State<CardioEcgPage>
   }
 
   Future<void> _verificarServidor() async {
-    final token = await _token();
-    final ok = await _api.servidorActivo(token: token);
-    if (!mounted) return;
-    setState(() => _servidorOk = ok);
+    try {
+      final token = await _token();
+      final ok = await _api.servidorActivo(token: token);
+      if (!mounted) return;
+      setState(() {
+        if (ok) {
+          _fallosSalud = 0;
+          _servidorOk = true;
+        } else {
+          _fallosSalud++;
+          // Un fallo aislado (arranque en frío) no debe marcar el servicio
+          // como caído: se confirma tras dos comprobaciones seguidas.
+          if (_fallosSalud >= 2) _servidorOk = false;
+        }
+      });
+    } catch (_) {
+      // Si el token aún no está disponible se reintenta en el siguiente ciclo.
+    }
   }
 
   /// Avanza la ventana del trazado 2 muestras por frame y detecta los picos R
@@ -248,37 +265,51 @@ class _CardioEcgPageState extends State<CardioEcgPage>
       _procesando = true;
       _error = null;
     });
-    var token = await _token();
-    var res = await _api.analizarEcg(
-      nombreArchivo: _nombreArchivo!,
-      bytes: _bytes!,
-      token: token,
-    );
-    // Si el token venció, se refresca una vez y se reintenta.
-    if (res.statusCode == 401) {
-      token = await _token(forceRefresh: true);
-      res = await _api.analizarEcg(
+    try {
+      var token = await _token();
+      var res = await _api.analizarEcg(
         nombreArchivo: _nombreArchivo!,
         bytes: _bytes!,
         token: token,
       );
-    }
-    if (!mounted) return;
-    if (!res.isSuccess) {
+      // Si el token venció, se refresca una vez y se reintenta.
+      if (res.statusCode == 401) {
+        token = await _token(forceRefresh: true);
+        res = await _api.analizarEcg(
+          nombreArchivo: _nombreArchivo!,
+          bytes: _bytes!,
+          token: token,
+        );
+      }
+      if (!mounted) return;
+      if (!res.isSuccess) {
+        setState(() {
+          _error = res.error ?? 'Error al procesar la señal de ECG.';
+        });
+        return;
+      }
       setState(() {
-        _procesando = false;
-        _error = res.error ?? 'Error al procesar la señal de ECG.';
+        _resultado = EcgAnalysis.fromApi(res.data ?? {});
+        // Si respondió bien, el servidor está activo (actualiza el badge).
+        _servidorOk = true;
+        _fallosSalud = 0;
       });
-      return;
+      _iniciarTrazado();
+      _mostrarResultado();
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _error =
+              'No se pudo completar el análisis. Revisa tu conexión e '
+              'inténtalo de nuevo.';
+        });
+      }
+    } finally {
+      // Pase lo que pase, el spinner no debe quedarse colgado.
+      if (mounted && _procesando) {
+        setState(() => _procesando = false);
+      }
     }
-    setState(() {
-      _procesando = false;
-      _resultado = EcgAnalysis.fromApi(res.data ?? {});
-      // Si respondió bien, el servidor está activo (actualiza el badge).
-      _servidorOk = true;
-    });
-    _iniciarTrazado();
-    _mostrarResultado();
   }
 
   /// En pantallas estrechas el panel de resultados queda debajo del formulario;
@@ -753,12 +784,19 @@ class _CardioEcgPageState extends State<CardioEcgPage>
             ),
             const SizedBox(height: 18),
             const Text(
-              'Procesando tensor (1, 12, 2500) en PyTorch…',
+              'Procesando ECG con ONNX Runtime…',
+              textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 14,
                 fontWeight: FontWeight.w700,
                 color: AppColors.dark,
               ),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'La primera inferencia puede tardar unos segundos.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12.5, color: AppColors.muted),
             ),
           ],
         ),
